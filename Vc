@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>SpongeBob: Vice City</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { height: 100%; }
+  body {
+    height: 100%; position: fixed; inset: 0; overflow: hidden;
+    background: #111; touch-action: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  }
+  canvas {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    display: block; background: #1a0b2e; border-radius: 8px; box-shadow: 0 0 40px rgba(0,0,0,0.8);
+  }
+  #hud {
+    position: fixed; top: calc(env(safe-area-inset-top, 0px) + 12px); left: 16px;
+    color: #fff; font-size: 18px; font-weight: 800; text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+    pointer-events: none; z-index: 5; letter-spacing: 0.5px; font-family: monospace;
+  }
+  #controls {
+    position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+    left: 0; right: 0; display: flex; justify-content: space-between; align-items: flex-end;
+    padding: 0 20px; pointer-events: none; z-index: 5;
+  }
+  .pad { display: flex; gap: 14px; pointer-events: auto; }
+  .btn {
+    width: 74px; height: 74px; border-radius: 50%;
+    background: rgba(255,255,255,0.15); border: 2px solid rgba(255,255,255,0.4);
+    color: #fff; font-size: 28px; display: flex; align-items: center; justify-content: center;
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); touch-action: none;
+    transition: background 0.08s, transform 0.08s;
+  }
+  .btn.pressed { background: rgba(255,255,255,0.5); transform: scale(0.94); }
+  #shoot {
+    width: 92px; height: 92px; background: rgba(255,50,50,0.3);
+    border-color: rgba(255,50,50,0.8); font-size: 40px;
+  }
+  #shoot.pressed { background: rgba(255,50,50,0.7); }
+  #overlay {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.7); z-index: 20; backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); padding: 20px;
+  }
+  #overlay.show { display: flex; }
+  #panel {
+    background: #fff; padding: 28px 36px; border-radius: 20px; text-align: center;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.5); max-width: 340px; width: 100%;
+  }
+  #panel h2 { font-size: 24px; margin-bottom: 8px; color: #111; }
+  #panel p { color: #666; margin-bottom: 20px; font-size: 16px; }
+  #panel button {
+    padding: 14px 32px; border-radius: 14px; border: none; background: #f39c12; color: #fff;
+    font-size: 17px; font-weight: 700; cursor: pointer; width: 100%;
+  }
+  #panel button:active { background: #e67e22; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"></div>
+<div id="controls">
+  <div class="pad">
+    <div class="btn" id="left">◀</div>
+    <div class="btn" id="right">▶</div>
+  </div>
+  <div class="pad">
+    <div class="btn" id="jump">▲</div>
+    <div class="btn" id="shoot">🔫</div>
+  </div>
+</div>
+<div id="overlay">
+  <div id="panel">
+    <h2 id="title">Победа!</h2>
+    <p id="msg">Врагов повержено: 0</p>
+    <button id="restart">Играть снова</button>
+  </div>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const W = 960, H = 540;
+
+  const hud = document.getElementById('hud');
+  const overlay = document.getElementById('overlay');
+  const overlayTitle = document.getElementById('title');
+  const overlayMsg = document.getElementById('msg');
+  const restartBtn = document.getElementById('restart');
+
+  const GRAVITY = 0.8;
+  const PLAYER_SPEED = 5;
+  const JUMP_POWER = -15;
+
+  let scale = 1;
+  function resize() {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    scale = Math.min(vw / W, vh / H);
+    const cssW = W * scale, cssH = H * scale;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.style.width = cssW + 'px'; canvas.style.height = cssH + 'px';
+    canvas.width = Math.round(cssW * dpr); canvas.height = Math.round(cssH * dpr);
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 250));
+
+  const keys = { left: false, right: false, shoot: false };
+  let platforms = [];
+  let enemies = [];
+  let bullets = [];
+  let particles = [];
+  let player = null;
+  let score = 0;
+  let lives = 3;
+  let status = 'playing';
+  let facingRight = true;
+
+  function initLevel() {
+    // Уровень в стиле городских крыш
+    platforms = [
+      { x: 0,   y: 500, w: 960, h: 40, ground: true },
+      { x: 250, y: 380, w: 120, h: 20 },
+      { x: 500, y: 280, w: 150, h: 20 },
+      { x: 750, y: 380, w: 150, h: 20 },
+      { x: 100, y: 240, w: 100, h: 20 },
+    ];
+
+    enemies = [
+      { x: 300, y: 340, w: 40, h: 40, dir: 1, left: 250, right: 360, speed: 2, type: 'patrick', alive: true },
+      { x: 550, y: 240, w: 45, h: 40, dir: 1, left: 500, right: 640, speed: 1.5, type: 'krabs', alive: true },
+      { x: 800, y: 460, w: 40, h: 40, dir: -1, left: 750, right: 890, speed: 2, type: 'patrick', alive: true },
+    ];
+
+    bullets = [];
+    particles = [];
+    player = { x: 60, y: 450, w: 44, h: 54, vy: 0, onGround: false };
+    
+    score = 0; lives = 3; status = 'playing'; facingRight = true;
+    overlay.classList.remove('show');
+    updateHUD();
+  }
+
+  function updateHUD() { hud.textContent = `❤️ ${lives}   💀 ${score}`; }
+  function showOverlay(title, msg) { overlayTitle.textContent = title; overlayMsg.textContent = msg; overlay.classList.add('show'); }
+  function loseLife() {
+    lives--; updateHUD();
+    if (lives <= 0) { status = 'lost'; showOverlay('Игра окончена', `Врагов повержено: ${score}`); }
+    else { player.x = 60; player.y = 450; player.vy = 0; }
+  }
+
+  function rectsOverlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function createExplosion(x, y) {
+    for (let i = 0; i < 20; i++) {
+      particles.push({
+        x: x, y: y,
+        vx: (Math.random() - 0.5) * 12,
+        vy: (Math.random() - 0.5) * 12,
+        life: 1.0, color: Math.random() > 0.5 ? '#ff4757' : '#ffa502', size: Math.random() * 6 + 2
+      });
+    }
+  }
+
+  function shoot() {
+    if (status !== 'playing') return;
+    // Ограничение скорости стрельбы
+    if (performance.now() - (player.lastShoot || 0) < 250) return;
+    player.lastShoot = performance.now();
+    
+    bullets.push({
+      x: player.x + (facingRight ? player.w : 0),
+      y: player.y + player.h / 2,
+      w: 16, h: 6,
+      vx: facingRight ? 14 : -14
+    });
+  }
+
+  function updatePlayer() {
+    const p = player;
+    let dx = 0;
+    if (keys.left) { dx -= PLAYER_SPEED; facingRight = false; }
+    if (keys.right) { dx += PLAYER_SPEED; facingRight = true; }
+
+    p.x += dx;
+    for (const plat of platforms) {
+      if (rectsOverlap(p, plat)) {
+        if (dx > 0) p.x = plat.x - p.w; else if (dx < 0) p.x = plat.x + plat.w;
+      }
+    }
+    if (p.x < 0) p.x = 0; if (p.x + p.w > W) p.x = W - p.w;
+
+    p.vy += GRAVITY; p.y += p.vy; p.onGround = false;
+    for (const plat of platforms) {
+      if (rectsOverlap(p, plat)) {
+        if (p.vy > 0) { p.y = plat.y - p.h; p.vy = 0; p.onGround = true; }
+        else if (p.vy < 0) { p.y = plat.y + plat.h; p.vy = 0; }
+      }
+    }
+    if (p.y > H + 100) loseLife();
+  }
+
+  function updateEnemies() {
+    for (const e of enemies) {
+      if (!e.alive) continue;
+      e.x += e.dir * e.speed;
+      if (e.x <= e.left) { e.x = e.left; e.dir = 1; }
+      if (e.x + e.w >= e.right) { e.x = e.right - e.w; e.dir = -1; }
+      
+      if (rectsOverlap(player, e)) loseLife();
+    }
+  }
+
+  function updateBullets() {
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      let b = bullets[i];
+      b.x += b.vx;
+      if (b.x < -50 || b.x > W + 50) { bullets.splice(i, 1); continue; }
+
+      for (let e of enemies) {
+        if (e.alive && rectsOverlap(b, e)) {
+          e.alive = false;
+          score++; updateHUD();
+          createExplosion(e.x + e.w/2, e.y + e.h/2);
+          bullets.splice(i, 1);
+          break;
+        }
+      }
+    }
+  }
+
+  function updateParticles() {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      let p = particles[i];
+      p.x += p.vx; p.y += p.vy; p.vy += 0.3; p.life -= 0.03;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  function update() {
+    if (status !== 'playing') return;
+    updatePlayer(); updateEnemies(); updateBullets(); updateParticles();
+    if (keys.shoot) shoot();
+    
+    if (enemies.every(e => !e.alive)) {
+      status = 'won';
+      showOverlay('Город зачищен! 🏆', `Врагов повержено: ${score}`);
+    }
+  }
+
+  // --- ОТРИСОВКА ---
+  
+  function drawBackground() {
+    // Градиент GTA Vice City
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#2b1055'); // Темно-фиолетовый
+    grad.addColorStop(0.5, '#e056fd'); // Розовый
+    grad.addColorStop(1, '#ff9a44'); // Оранжевый закат
+    ctx.fillStyle = grad; ctx.fillRect(0, 0, W, H);
+
+    // Солнце (сетка ретро-волн)
+    ctx.fillStyle = '#ffd700'; ctx.beginPath(); ctx.arc(W/2, H/2 + 50, 100, Math.PI, 0); ctx.fill();
+    ctx.fillStyle = '#e056fd';
+    for(let i=0; i<5; i++) { ctx.fillRect(W/2 - 100, H/2 + 20 + i*18, 200, 6); }
+
+    // Силуэты небоскребов
+    ctx.fillStyle = '#1a0b2e';
+    const buildings = [
+      {x: 50, w: 80, h: 200}, {x: 150, w: 100, h: 280}, {x: 280, w: 70, h: 150},
+      {x: 600, w: 90, h: 250}, {x: 720, w: 120, h: 180}, {x: 860, w: 80, h: 300}
+    ];
+    for (let b of buildings) {
+      ctx.fillRect(b.x, H - 40 - b.h, b.w, b.h);
+      // Светящиеся окна
+      ctx.fillStyle = '#00e5ff';
+      for (let wy = H - 40 - b.h + 20; wy < H - 60; wy += 30) {
+        for (let wx = b.x + 10; wx < b.x + b.w - 10; wx += 20) {
+          if (Math.random() > 0.7) ctx.fillRect(wx, wy, 8, 12);
+        }
+      }
+      ctx.fillStyle = '#1a0b2e';
+    }
+  }
+
+  function drawSpongeBob(x, y, w, h, dir) {
+    ctx.save();
+    ctx.translate(x + w/2, y);
+    if (dir < 0) ctx.scale(-1, 1);
+    ctx.translate(-w/2, 0);
+
+    // Тело (Губка)
+    ctx.fillStyle = '#FFEB3B';
+    ctx.beginPath();
+    ctx.moveTo(2, 0);
+    for(let i=0; i<w; i+=10) { ctx.lineTo(i, (i%20===0)?-4:4); } // Волнистая голова
+    ctx.lineTo(w, h*0.8); ctx.lineTo(w-5, h*0.8); ctx.lineTo(w-5, h);
+    ctx.lineTo(5, h); ctx.lineTo(5, h*0.8); ctx.lineTo(0, h*0.8);
+    ctx.closePath(); ctx.fill();
+
+    // Дырки
+    ctx.fillStyle = '#FDD835';
+    ctx.beginPath(); ctx.arc(10, 10, 3, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(w-15, 15, 4, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(15, 40, 5, 0, 7); ctx.fill();
+
+    // Глаза
+    ctx.fillStyle = '#fff'; ctx.beginPath();
+    ctx.arc(w/2 - 8, 15, 8, 0, 7); ctx.arc(w/2 + 8, 15, 8, 0, 7); ctx.fill();
+    // Зрачки
+    ctx.fillStyle = '#2196F3';
+    ctx.beginPath(); ctx.arc(w/2 - 5 + dir*2, 15, 4, 0, 7); ctx.arc(w/2 + 11 + dir*2, 15, 4, 0, 7); ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.arc(w/2 - 5 + dir*2, 15, 2, 0, 7); ctx.arc(w/2 + 11 + dir*2, 15, 2, 0, 7); ctx.fill();
+
+    // Рот
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.beginPath();
+    ctx.arc(w/2 + 2, 26, 6, 0, Math.PI); ctx.stroke();
+
+    // Рубашка и галстук
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, h*0.6, w, h*0.15);
+    ctx.fillStyle = '#D32F2F'; // Галстук
+    ctx.beginPath(); ctx.moveTo(w/2-4, h*0.6); ctx.lineTo(w/2+4, h*0.6);
+    ctx.lineTo(w/2+2, h*0.8); ctx.lineTo(w/2-2, h*0.8); ctx.fill();
+
+    // Штаны
+    ctx.fillStyle = '#8D6E63'; ctx.fillRect(0, h*0.75, w, h*0.25);
+    ctx.restore();
+  }
+
+  function drawPatrick(x, y, w, h, dir) {
+    ctx.save(); ctx.translate(x + w/2, y + h/2);
+    // Тело звезды (розовое)
+    ctx.fillStyle = '#FFB6C1';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      let r = (i % 2 === 0) ? w*0.8 : w*0.4;
+      let a = (i * Math.PI) / 5 - Math.PI/2;
+      ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath(); ctx.fill();
+    
+    // Глаза
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(-8, -5, 5, 0, 7); ctx.arc(8, -5, 5, 0, 7); ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.arc(-6 + dir*2, -5, 2, 0, 7); ctx.arc(10 + dir*2, -5, 2, 0, 7); ctx.fill();
+    
+    // Шорты (зеленые с фиолетовыми цветами)
+    ctx.fillStyle = '#4CAF50'; ctx.fillRect(-12, 10, 24, 12);
+    ctx.fillStyle = '#9C27B0';
+    ctx.beginPath(); ctx.arc(-6, 16, 3, 0, 7); ctx.arc(6, 16, 3, 0, 7); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawKrabs(x, y, w, h, dir) {
+    ctx.save(); ctx.translate(x + w/2, y + h/2);
+    // Тело (красное)
+    ctx.fillStyle = '#E53935';
+    ctx.beginPath(); ctx.ellipse(0, 0, w/2, h/2.5, 0, 0, Math.PI*2); ctx.fill();
+    
+    // Глаза на стебельках
+    ctx.strokeStyle = '#E53935'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-5, -15); ctx.lineTo(-10, -25); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(5, -15); ctx.lineTo(10, -25); ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(-10, -28, 6, 0, 7); ctx.arc(10, -28, 6, 0, 7); ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.arc(-10 + dir*2, -28, 2, 0, 7); ctx.arc(10 + dir*2, -28, 2, 0, 7); ctx.fill();
+
+    // Клешни
+    ctx.fillStyle = '#E53935';
+    ctx.beginPath(); ctx.ellipse(-w/2 - 5, 0, 10, 15, Math.PI/4, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(w/2 + 5, 0, 10, 15, -Math.PI/4, 0, 7); ctx.fill();
+
+    // Рубашка
+    ctx.fillStyle = '#90CAF9'; ctx.fillRect(-10, 5, 20, h/2);
+    ctx.restore();
+  }
+
+  function render() {
+    drawBackground();
+
+    // Платформы (крыши зданий)
+    for (const p of platforms) {
+      ctx.fillStyle = '#263238';
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      // Неоновая кромка
+      ctx.fillStyle = '#00e5ff';
+      ctx.fillRect(p.x, p.y, p.w, 4);
+    }
+
+    // Игрок (Спанч Боб)
+    drawSpongeBob(player.x, player.y, player.w, player.h, facingRight ? 1 : -1);
+
+    // Враги
+    for (const e of enemies) {
+      if (!e.alive) continue;
+      if (e.type === 'patrick') drawPatrick(e.x, e.y, e.w, e.h, e.dir);
+      else drawKrabs(e.x, e.y, e.w, e.h, e.dir);
+    }
+
+    // Пули (Плазма)
+    for (const b of bullets) {
+      ctx.fillStyle = '#ffeb3b';
+      ctx.shadowColor = '#ff9800'; ctx.shadowBlur = 15;
+      ctx.beginPath(); ctx.ellipse(b.x, b.y, b.w, b.h, 0, 0, 7); ctx.fill();
+      ctx.shadowBlur = 0; // Сброс
+    }
+
+    // Взрывы (частицы)
+    for (const p of particles) {
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = p.life;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 7); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Цикл
+  let last = performance.now(), acc = 0;
+  function loop(now) {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now; acc += dt;
+    while (acc >= 1/60) { update(); acc -= 1/60; }
+    render(); requestAnimationFrame(loop);
+  }
+
+  // Управление
+  function bindHold(el, onDown, onUp) {
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      el.classList.add('pressed'); onDown();
+    });
+    const up = () => { el.classList.remove('pressed'); onUp(); };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('lostpointercapture', up);
+  }
+
+  bindHold(document.getElementById('left'), () => keys.left = true, () => keys.left = false);
+  bindHold(document.getElementById('right'), () => keys.right = true, () => keys.right = false);
+  
+  const jumpBtn = document.getElementById('jump');
+  jumpBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); jumpBtn.classList.add('pressed');
+    if (player.onGround) { player.vy = JUMP_POWER; player.onGround = false; }
+  });
+  jumpBtn.addEventListener('pointerup', () => jumpBtn.classList.remove('pressed'));
+
+  const shootBtn = document.getElementById('shoot');
+  shootBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); shootBtn.classList.add('pressed'); keys.shoot = true; shoot(); // Сразу стреляем
+  });
+  shootBtn.addEventListener('pointerup', () => { shootBtn.classList.remove('pressed'); keys.shoot = false; });
+  shootBtn.addEventListener('pointercancel', () => { shootBtn.classList.remove('pressed'); keys.shoot = false; });
+
+  restartBtn.addEventListener('click', () => { initLevel(); last = performance.now(); acc = 0; });
+
+  // Запрет скролла и зума
+  document.addEventListener('gesturestart', e => e.preventDefault());
+  document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+  document.body.addEventListener('contextmenu', e => e.preventDefault());
+
+  // Клавиатура для ПК
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+    if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
+      e.preventDefault();
+      if (player.onGround) { player.vy = JUMP_POWER; player.onGround = false; }
+    }
+    if (e.key === 'f' || e.key === 'F' || e.key === 'Enter') { e.preventDefault(); keys.shoot = true; shoot(); }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+    if (e.key === 'f' || e.key === 'F' || e.key === 'Enter') keys.shoot = false;
+  });
+
+  resize(); initLevel(); requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
